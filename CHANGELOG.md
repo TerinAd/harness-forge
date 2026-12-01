@@ -2,7 +2,9 @@
 
 All notable changes to Harness Forge are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.6.1 - 2026-12-01
+
+Two fixes for Claude Code hooks: a hook that announces it runs in the background, and a hook handler that uses an option its plugin never declares. Both came from [Beehtrix](https://github.com/Beehtrix), the first outside contributor since 0.6.0 asked for help.
 
 ### Added
 
