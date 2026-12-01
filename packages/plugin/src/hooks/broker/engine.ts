@@ -169,6 +169,7 @@ export class HookEngine {
       projectDir: (agent?.session.header.cwd ?? cwd),
       cwd: existingDirectory(cwd, agent?.session.header.cwd),
       options: source.options ?? {},
+      ...(source.declaredOptions !== undefined ? { declaredOptions: source.declaredOptions } : {}),
       ...(envFile !== undefined && ENV_FILE_EVENTS.has(occurrence.event) ? { envFile } : {}),
     }
     const timeoutMs = this.timeoutFor(occurrence, handler, source.dialect)

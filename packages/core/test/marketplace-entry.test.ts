@@ -271,6 +271,51 @@ describe('an MCP server that uses ${user_config.KEY} (manifest-reference.md#user
   })
 })
 
+describe('a hook handler that uses an undeclared ${user_config.KEY}', () => {
+  const handler = (args: string[], command = 'node'): object => ({ type: 'command', command, args })
+  const hooks = (...handlers: object[]): string => JSON.stringify({ hooks: { Stop: [{ hooks: handlers }] } })
+  const OTHER = '{"name":"p","userConfig":{"other":{"type":"string","title":"O","description":"O"}}}'
+  const hooksOf = (plugin: ReturnType<typeof scanPlugin>['plugin']) => plugin.components.find(component => component.kind === 'hooks')
+  const gapsOf = (plugin: ReturnType<typeof scanPlugin>['plugin']) => assess(plugin).gaps.filter(gap => gap.componentId === hooksOf(plugin)?.id)
+
+  it('blocks only that handler, and its gap is not one that makes the whole part impossible', () => {
+    const plugin = scanPlugin(tree({ '.claude-plugin/plugin.json': OTHER, 'hooks/hooks.json': hooks(handler(['${CLAUDE_PLUGIN_ROOT}/ok.js', '${user_config.other}'], 'node'), handler(['${CLAUDE_PLUGIN_ROOT}/bad.js', '${user_config.token}', '${user_config.region}', '${user_config.other}'], 'bad')) }), { source: 'claude-code' }).plugin
+    expect(hooksOf(plugin)).toMatchObject({ blockedHandlers: [{ event: 'Stop', command: 'bad', code: 'user-config-undeclared', options: ['${user_config.token}', '${user_config.region}'] }] })
+    expect(hooksOf(plugin)).not.toHaveProperty('notStarted')
+    expect(gapsOf(plugin)).toEqual([expect.objectContaining({ kind: 'other', suggestedAction: 'skip', summary: expect.stringContaining('${user_config.token}, ${user_config.region}') })])
+    expect(gapsOf(plugin).map(gap => gap.kind)).not.toContain('external-requirement')
+    expect(core.planPlugin(plugin).actions.find(action => action.kind === 'mount-hooks')?.description).toMatch(/^Mount hook bridge/u)
+  })
+
+  it('blocks a handler whose command itself names an undeclared option, in an inline hooks object of the manifest', () => {
+    const manifest = { name: 'p', hooks: { Stop: [{ hooks: [{ type: 'command', command: '${user_config.runner}' }, { type: 'command', command: 'node' }] }] } }
+    const plugin = scanPlugin(tree({ '.claude-plugin/plugin.json': JSON.stringify(manifest) }), { source: 'claude-code' }).plugin
+    expect(hooksOf(plugin)).toMatchObject({ blockedHandlers: [{ event: 'Stop', command: '${user_config.runner}', options: ['${user_config.runner}'] }] })
+    expect(hooksOf(plugin)?.blockedHandlers).toHaveLength(1)
+  })
+
+  it('blocks a handler whose only the Windows command names an undeclared option', () => {
+    for (const field of ['commandWindows', 'command_windows']) {
+      const hooksFile = hooks({ type: 'command', command: 'node', [field]: '${user_config.runner}' })
+      const plugin = scanPlugin(tree({ '.claude-plugin/plugin.json': OTHER, 'hooks/hooks.json': hooksFile }), { source: 'claude-code' }).plugin
+      expect(hooksOf(plugin)).toMatchObject({ blockedHandlers: [{ options: ['${user_config.runner}'] }] })
+    }
+  })
+
+  it('blocks nothing when the option is declared, or the handlers use none', () => {
+    const declared = '{"name":"p","userConfig":{"token":{"type":"string","title":"T","description":"T","sensitive":true}}}'
+    expect(hooksOf(scanPlugin(tree({ '.claude-plugin/plugin.json': declared, 'hooks/hooks.json': hooks(handler(['run.js', '${user_config.token}'])) }), { source: 'claude-code' }).plugin)).not.toHaveProperty('blockedHandlers')
+    const plain = scanPlugin(tree({ '.claude-plugin/plugin.json': OTHER, 'hooks/hooks.json': hooks(handler(['${CLAUDE_PLUGIN_ROOT}/run.js'])) }), { source: 'claude-code' }).plugin
+    expect(hooksOf(plain)).not.toHaveProperty('blockedHandlers')
+    expect(gapsOf(plain)).toEqual([])
+  })
+
+  it('leaves the MCP server of the same plugin as it was', () => {
+    const plugin = scanPlugin(tree({ '.claude-plugin/plugin.json': OTHER, 'hooks/hooks.json': hooks(handler(['${user_config.token}'])), '.mcp.json': JSON.stringify({ mcpServers: { ok: { command: 'node', args: ['s.js'] } } }) }), { source: 'claude-code' }).plugin
+    expect(plugin.components.find(component => component.kind === 'mcp')).not.toHaveProperty('notStarted')
+  })
+})
+
 describe('a source that is itself a marketplace', () => {
   it('is a marketplace, not a plugin, and can be opened as one', () => {
     const root = tree({ '.claude-plugin/marketplace.json': JSON.stringify({ name: 'm', owner: { name: 'o' }, plugins: [{ name: 'x', source: './plugins/x' }] }), 'plugins/x/skills/a/SKILL.md': skill('a') })

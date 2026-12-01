@@ -209,6 +209,16 @@ export interface AgentComponent extends ComponentBase {
   readonly frontmatter: Readonly<Record<string, unknown>>
 }
 
+/** A hook handler Harness Forge does not start, as the scan finds it. */
+export interface BlockedHandler {
+  readonly event: string
+  /** The handler's command, to tell it from the others of the event. */
+  readonly command: string
+  readonly code: 'user-config-undeclared'
+  /** The `${user_config.KEY}` references to options the manifest never declares, as written. */
+  readonly options: readonly string[]
+}
+
 /** One hook configuration, kept in its native dialect shape. */
 export interface HookComponent extends ComponentBase {
   readonly kind: 'hooks'
@@ -225,6 +235,13 @@ export interface HookComponent extends ComponentBase {
    * `plugin:<plugin>:<server>`); absent when they call none. See `hookServerNeeds` for who provides them.
    */
   readonly mcpServers?: readonly string[]
+  /**
+   * The handlers Harness Forge does not start, and why: a command handler whose `command` or `args` use
+   * `${user_config.KEY}` for an option the manifest never declares. Claude Code reports that as an error only for an MCP
+   * server (`claude plugin validate`); its documentation is silent on a hook, so this is Harness Forge's decision. Only
+   * these handlers stop; the others in the file run. Absent when every handler can start.
+   */
+  readonly blockedHandlers?: readonly BlockedHandler[]
 }
 
 /** One executable plugin component. */

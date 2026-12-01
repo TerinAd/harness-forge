@@ -201,6 +201,10 @@ function reasonOf(gap: Gap, component?: ForeignComponent): { code: ReasonCode; d
     case 'unsupported-transport': return { code: 'unknown-transport', detail: '' }
     case 'external-requirement': return component?.kind === 'mcp' && component.notStarted !== undefined ? skippedReason(component, undefined) : { code: 'other', detail: gap.summary }
     case 'runtime-failure': return { code: 'setup-failed', detail: gap.summary }
+    // The handlers that do not start, each named by the options it uses; the other handlers of the file run.
+    case 'other': return component?.kind === 'hooks' && gap.id.endsWith(':undeclared-option')
+      ? { code: 'user-config-undeclared', detail: [...new Set((component.blockedHandlers ?? []).flatMap(handler => handler.options))].join(', ') }
+      : { code: 'other', detail: gap.summary }
     default: return { code: 'other', detail: gap.summary }
   }
 }

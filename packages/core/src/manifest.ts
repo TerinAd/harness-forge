@@ -16,7 +16,7 @@ import {
 } from './frontmatter.js'
 import { childId, kebabCase, pluginId, uniqueName } from './naming.js'
 import { fingerprintPlugin } from './fingerprint.js'
-import { hookTableSummary, readHookEventTable } from './hook-table.js'
+import { hookTableSummary, readHookEventTable, type HookEventTable } from './hook-table.js'
 import { detectLicense } from './license.js'
 import { codexSkillPolicy } from './dialects/codex/skill-policy.js'
 import { codexMcpServer, notStartedBy } from './dialects/codex/mcp-server.js'
@@ -41,6 +41,7 @@ import {
 } from './paths.js'
 import type {
   AgentComponent,
+  BlockedHandler,
   CodeComponent,
   CommandComponent,
   ComponentKind,
@@ -702,6 +703,7 @@ function addHooks(reader: LayoutReader, push: (component: HookComponent) => void
       else modules.push(resolved)
     }
     const summary = hookTableSummary(table)
+    const undeclared = undeclaredHookOptions(reader, table)
     push({
       id: childId(plugin, 'hooks', stem(path)),
       kind: 'hooks',
@@ -711,6 +713,7 @@ function addHooks(reader: LayoutReader, push: (component: HookComponent) => void
       ...summary,
       modules,
       description: `${summary.events.length} event(s)`,
+      ...(undeclared.length > 0 ? { blockedHandlers: undeclared } : {}),
     })
   }
   // Inline configurations are one component, their event groups merged in declaration order.
@@ -724,7 +727,9 @@ function addInlineHooks(reader: LayoutReader, key: string, tables: ReadonlyArray
       data[event] = Array.isArray(data[event]) && Array.isArray(groups) ? [...data[event] as unknown[], ...groups] : groups
     }
   }
-  const summary = hookTableSummary(readHookEventTable(data))
+  const table = readHookEventTable(data)
+  const summary = hookTableSummary(table)
+  const undeclared = undeclaredHookOptions(reader, table)
   if (summary.events.length === 0) reader.warn('hooks-invalid', 'inline hooks have no event groups')
   push({
     id: childId(reader.plugin, 'hooks', 'inline'),
@@ -736,7 +741,46 @@ function addInlineHooks(reader: LayoutReader, key: string, tables: ReadonlyArray
     modules: [],
     description: 'inline hook configuration',
     ...(reader.manifestFile.length > 0 ? { declaredIn: `${reader.manifestFile}#${key}` } : {}),
+    ...(undeclared.length > 0 ? { blockedHandlers: undeclared } : {}),
   })
+}
+
+/**
+ * The handlers of a hooks value that Harness Forge does not start: a command handler whose `command` (or its Windows
+ * override) or exec-form `args` reference an option the manifest never declares.
+ *
+ * Claude Code reports "a `${user_config.KEY}` reference to an option the manifest doesn't declare" as an error only for
+ * an MCP server, as a check of `claude plugin validate`
+ * (https://code.claude.com/docs/en/plugins/manifest-reference.md#validate-the-manifest). Neither the manifest reference
+ * nor the hooks reference says what it does with an undeclared option in a hook. They do say that in exec form "the
+ * value is substituted into `command` and into each `args` element as a plain string", and, under "Fields that run
+ * through a shell", that a shell-form plugin hook whose `command` references `${user_config.*}` fails with an error
+ * instead of running. So this is Harness Forge's decision: such a handler does not start (`HandlerRunner.command`
+ * fails it the way it fails the shell-form case) and the other handlers of the file run. Only Claude Code's manifest has
+ * `userConfig`.
+ */
+function undeclaredHookOptions(reader: LayoutReader, table: HookEventTable): BlockedHandler[] {
+  if (reader.contract.id !== 'claude-code') return []
+  const declared = declaredOptionKeys(reader.manifest)
+  return [...table.events].flatMap(([event, groups]) => groups.flatMap(group => group.handlers.flatMap((handler): BlockedHandler[] => {
+    const keys = undeclaredHandlerOptions(handler, declared)
+    return keys.length > 0 ? [{ event, command: typeof handler['command'] === 'string' ? handler['command'] : '', code: 'user-config-undeclared', options: keys.map(key => `\${user_config.${key}}`) }] : []
+  })))
+}
+
+/**
+ * The undeclared `${user_config.KEY}` keys a command handler references in its `command`, Windows command or `args`;
+ * none for another handler type. The scan and the run read a handler through this one function, so they agree.
+ * @param declared - the keys the manifest declares (`declaredOptionKeys`).
+ */
+export function undeclaredHandlerOptions(
+  handler: { readonly type?: unknown; readonly command?: unknown; readonly commandWindows?: unknown; readonly command_windows?: unknown; readonly args?: unknown },
+  declared: ReadonlySet<string>,
+): string[] {
+  if (handler.type !== 'command') return []
+  const args = Array.isArray(handler.args) ? handler.args : []
+  const texts = [handler.command, handler.commandWindows, handler.command_windows, ...args].filter((text): text is string => typeof text === 'string')
+  return undeclaredKeys(texts, declared)
 }
 
 // ---------------------------------------------------------------------------
@@ -922,10 +966,22 @@ const USER_CONFIG_REF = /\$\{user_config\.([A-Za-z_][A-Za-z0-9_]*)\}/gu
  * `${user_config.KEY}` references in the server's `env`", #channels).
  */
 function undeclaredOptionRefs(raw: Record<string, unknown>, manifest: Record<string, unknown>, server: string): string[] {
-  const channels = Array.isArray(manifest['channels']) ? manifest['channels'].filter(isPlainObject) : []
-  const declared = new Set([manifest['userConfig'], ...channels.filter(channel => channel['server'] === server).map(channel => channel['userConfig'])]
-    .flatMap(options => isPlainObject(options) ? Object.keys(options) : []))
   const texts = ['command', 'url', 'cwd'].map(key => stringField(raw, key)).concat(stringArrayField(raw, 'args'), Object.values(stringRecord(raw['env']) ?? {}), Object.values(stringRecord(raw['headers']) ?? {}))
+  return undeclaredKeys(texts, declaredOptionKeys(manifest, server))
+}
+
+/**
+ * The option keys the manifest declares: its `userConfig`, and the `userConfig` of the channels of `server`; with no
+ * `server`, of every channel (a hook is no server's, and a key declared by a channel is not called undeclared).
+ */
+export function declaredOptionKeys(manifest: Record<string, unknown>, server?: string): Set<string> {
+  const channels = Array.isArray(manifest['channels']) ? manifest['channels'].filter(isPlainObject) : []
+  return new Set([manifest['userConfig'], ...channels.filter(channel => server === undefined || channel['server'] === server).map(channel => channel['userConfig'])]
+    .flatMap(options => isPlainObject(options) ? Object.keys(options) : []))
+}
+
+/** The `${user_config.KEY}` keys the texts reference that are not declared, in order of appearance. */
+function undeclaredKeys(texts: ReadonlyArray<string | undefined>, declared: ReadonlySet<string>): string[] {
   const keys = texts.flatMap(text => text === undefined ? [] : [...text.matchAll(USER_CONFIG_REF)].map(match => match[1] ?? ''))
   return [...new Set(keys)].filter(key => !declared.has(key))
 }

@@ -6,7 +6,7 @@
  * @module @kirkchinese/harness-forge
  */
 import { readFileSync } from 'node:fs'
-import { LEADS_TO_SHARE, leadsToShare, readHookEventTable, type ForeignPlugin } from '@kirkchinese/harness-forge-core'
+import { LEADS_TO_SHARE, declaredOptionKeys, leadsToShare, readHookEventTable, type ForeignPlugin } from '@kirkchinese/harness-forge-core'
 import { effectiveValues, userConfigOptions } from '../shared/user-config.js'
 
 /** Fields every handler type accepts. */
@@ -198,6 +198,8 @@ export function hookSource(componentId: string, plugin: ForeignPlugin, dataDir: 
     table,
     origin,
     options,
+    // The scan blocks these handlers in a Claude Code plugin's own hooks (`HookComponent.blockedHandlers`); the run agrees.
+    ...(origin === 'plugin' && plugin.source === 'claude-code' ? { declaredOptions: declaredOptionKeys(plugin.manifest) } : {}),
   }
 }
 
@@ -211,6 +213,11 @@ export interface HookConfigSource {
   readonly table: HookTable
   readonly origin?: 'plugin' | 'settings' | 'skill' | 'agent'
   readonly options?: Readonly<Record<string, string>>
+  /**
+   * The `userConfig` options the plugin declares. When given, a command handler that uses `${user_config.KEY}` for an
+   * option not in it does not start (a start failure naming the option); the other handlers run.
+   */
+  readonly declaredOptions?: ReadonlySet<string>
   /**
    * The MCP servers its `mcp_tool` handlers call that the person's own settings of the harness provide (server → the
    * file they are configured in): while no such server is connected, those handlers wait for the settings instead of

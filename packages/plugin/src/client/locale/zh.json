@@ -193,7 +193,7 @@
   "reasonNeedsChatgptSignIn": "这个 MCP 服务需要登录 ChatGPT，DSH 提供不了，适配器也做不到。",
   "reasonNoCommand": "这个 MCP 服务声明了 stdio 传输，却没有写要启动的命令，任何工具都启动不了它。",
   "reasonNoUrl": "这个 MCP 服务没有写 URL，Claude Code 也会跳过它。它是给以后再配置的连接器占位的，比如在 Claude 应用（Cowork、claude.ai）里配置。",
-  "reasonUserConfigUndeclared": "这个 MCP 服务用了 ${user_config.KEY}，但插件没有声明这些选项；Claude Code 会把它报为错误。",
+  "reasonUserConfigUndeclared": "这个部件用了 ${user_config.KEY}，但插件没有声明这些选项。对 MCP 服务，Claude Code 会把它报为错误；它的文档没有说明 hook 遇到这种情况会怎样，所以由 Harness Forge 决定：不启动用到这些选项的 hook 处理器，其余处理器照常运行。",
   "reasonRunFailed": "在 DSH 中运行时失败：",
   "reasonSetupFailed": "启动时失败：",
   "reasonUnreadable": "它的文件读不到了（被移动或删除了？）：",

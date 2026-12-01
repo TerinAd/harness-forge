@@ -30,6 +30,8 @@ export interface HookSource {
   readonly agentSessionId?: string
   /** Plugin user-config values. */
   readonly options?: Readonly<Record<string, string>>
+  /** The `userConfig` options the plugin declares (see `HookConfigSource.declaredOptions`). */
+  readonly declaredOptions?: ReadonlySet<string>
   /**
    * The MCP servers its `mcp_tool` handlers call that the person's own settings of the harness provide (server → the
    * file they are configured in): while no such server is connected, those handlers wait for the settings instead of

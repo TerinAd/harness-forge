@@ -184,7 +184,7 @@ These are the reasons the workbench gives. Each is derived from the plugin's fil
 | Hosted connector | Codex app connectors are hosted by OpenAI and only work signed in to ChatGPT or Codex. Not possible locally |
 | Experimental runtime | Claude Code mods and OpenCode plugins run on a compatibility layer for their host API; a call outside the supported part fails. Once the code has run successfully this reason is dropped |
 | Unknown transport | An MCP server that declares neither a command nor a URL is not possible and not started. An OpenCode local server's `command` array is the executable followed by its arguments |
-| Undeclared option | An MCP server that uses `${user_config.KEY}` for an option neither `userConfig` nor its channel declares is not possible and not started; Claude Code reports it as an error |
+| Undeclared option | An MCP server that uses `${user_config.KEY}` for an option neither `userConfig` nor its channel declares is not possible and not started; Claude Code reports it as an error. Claude Code's documentation does not say what it does when a hook uses such an option, so Harness Forge decides: a hook handler whose `command` or `args` use one is not started (a start failure naming the option, as for a shell-form `${user_config.*}`), and the other handlers of the file run. The part reads *Partly works* and names the options. The plugin's other parts still work |
 | `statusLine` in `plugin.json` | Noted, not migrated: Claude Code does not read it there. A status line a plugin's installer writes into your settings is migrated |
 | Needs ChatGPT sign-in | A Codex MCP server with `auth = "chatgpt"` uses your ChatGPT session; DSH has none, so it is not started |
 | Output style | See *Output styles* above |

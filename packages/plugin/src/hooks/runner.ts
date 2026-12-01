@@ -15,6 +15,7 @@
  * @module @kirkchinese/harness-forge
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { undeclaredHandlerOptions } from '@kirkchinese/harness-forge-core'
 import type { CommandHandler, HttpHandler, McpToolHandler, ModelHandler } from './config.js'
 import type { McpToolCall, McpToolVerdict } from '../forge/contract.js'
 import type { RawRun } from './output.js'
@@ -35,6 +36,8 @@ export interface HandlerPlaces {
   readonly cwd: string
   /** Plugin user-config values, by key. */
   readonly options: Readonly<Record<string, string>>
+  /** The options the plugin declares, where the handler is checked against them (`undeclaredHandlerOptions`). */
+  readonly declaredOptions?: ReadonlySet<string>
   /** `CLAUDE_ENV_FILE`, for the events that receive it. */
   readonly envFile?: string
 }
@@ -102,6 +105,11 @@ export class HandlerRunner {
     const stdin = `${JSON.stringify(request.payload)}${request.dialect === 'claude-code' ? '\n' : ''}`
     const base = { cwd: places.cwd, stdin, ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}), signal: request.signal }
     const command = process.platform === 'win32' && handler.commandWindows !== undefined ? handler.commandWindows : handler.command
+    // The scan reports the same handler (`HookComponent.blockedHandlers`); only it stops, the others of the file run.
+    const undeclared = places.declaredOptions === undefined ? [] : undeclaredHandlerOptions(handler, places.declaredOptions)
+    if (undeclared.length > 0) {
+      return { stdout: '', stderr: '', durationMs: 0, failure: { kind: 'start', message: `the hook command references ${undeclared.map(key => `\${user_config.${key}}`).join(', ')}, which the plugin does not declare in userConfig; this handler is not started` } }
+    }
     // The data directory exists before a process that is given it starts.
     ensureDataFor(hookContract(request.dialect), placesOf(places))
     let outcome

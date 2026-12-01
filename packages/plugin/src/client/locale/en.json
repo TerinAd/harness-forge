@@ -193,7 +193,7 @@
   "reasonNeedsChatgptSignIn": "This MCP server needs a ChatGPT sign-in, which DSH can't provide; an adapter can't either.",
   "reasonNoCommand": "This MCP server declares the stdio transport but no command to start, so no harness can start it.",
   "reasonNoUrl": "This MCP server declares no URL; Claude Code skips it too. It is a placeholder for a connector set up later, such as in a Claude app (Cowork, claude.ai).",
-  "reasonUserConfigUndeclared": "This MCP server uses ${user_config.KEY} for options the plugin doesn't declare; Claude Code reports this as an error.",
+  "reasonUserConfigUndeclared": "This part uses ${user_config.KEY} for options the plugin doesn't declare. Claude Code reports that as an error for an MCP server; its documentation doesn't say what it does for a hook, so Harness Forge decides: it doesn't start a hook handler that uses one, and runs the other handlers.",
   "reasonRunFailed": "It failed when it ran in DSH:",
   "reasonSetupFailed": "It failed to start:",
   "reasonUnreadable": "Its files can no longer be read (moved or deleted?):",

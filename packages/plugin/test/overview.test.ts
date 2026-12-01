@@ -355,6 +355,24 @@ describe('workbench overview', () => {
     expect(item.parts.find(part => part.name === 'crawler')).toMatchObject({ state: 'unsupported', reasons: [{ code: 'unknown-transport', detail: '' }] })
     expect(item.parts.filter(part => part.state === 'needs-configuration')).toEqual([])
   })
+  it('says a hooks part with a handler that uses an option the plugin never declares works in part, names the option, and works once it is declared', () => {
+    const write = (name: string, manifest: object, handlers: object[]): ReturnType<typeof scanPlugin>['plugin'] => {
+      const root = mkdtempSync(join(tmpdir(), `hf-overview-${name}-`))
+      roots.push(root)
+      mkdirSync(join(root, '.claude-plugin'), { recursive: true })
+      mkdirSync(join(root, 'hooks'), { recursive: true })
+      writeFileSync(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify(manifest))
+      writeFileSync(join(root, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: handlers }] } }))
+      return scanPlugin(root, { source: 'claude-code' }).plugin
+    }
+    const using = (option: string): object => ({ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/run.js', `\${user_config.${option}}`] })
+    const plain = { type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/run.js'] }
+    const item = itemOf(write('hook-undeclared', { name: 'hooked' }, [using('token'), plain]), undefined)
+    expect(item.parts.find(part => part.kind === 'hooks')).toMatchObject({ state: 'partial', reasons: [{ code: 'user-config-undeclared', detail: '${user_config.token}' }] })
+    expect(item.parts.filter(part => part.state === 'needs-configuration' || part.state === 'unsupported')).toEqual([])
+    const declared = itemOf(write('hook-declared', { name: 'hooked', userConfig: { token: { type: 'string', title: 'T', description: 'T' } } }, [using('token'), plain]), undefined, [], undefined, { token: 'x' })
+    expect(declared.parts.find(part => part.kind === 'hooks')).toMatchObject({ state: 'works', reasons: [] })
+  })
   it('says why an MCP server is not started in codes, and a ChatGPT sign-in is not something an adapter fixes', () => {
     const root = mkdtempSync(join(tmpdir(), 'hf-overview-mcp-'))
     roots.push(root)
