@@ -12,7 +12,7 @@ import { conditionMatches } from '../condition.js'
 import type { CommandHandler, HookHandler } from '../config.js'
 import { matcherSelects } from '../matcher.js'
 import { appendNotice, terminalNotification, type HookNotice } from '../notice.js'
-import { contextsOf, decodeAsyncRun, decodeRun, specific, type Decoded } from '../output.js'
+import { asyncMarkerRest, contextsOf, decodeAsyncRun, decodeRun, specific, type Decoded } from '../output.js'
 import { HandlerRunner, type HandlerOutcome, type HandlerPlaces } from '../runner.js'
 import { TranscriptMirror } from '../transcript.js'
 import { foreignResponse, foreignTool, type ForeignTool, type HookDialect } from '../vocabulary.js'
@@ -247,6 +247,19 @@ export class HookEngine {
       return undefined
     }
     const outcome = await execute()
+    // A Claude Code hook that prints the `{"async": true}` line first runs as a background hook (see `asyncMarkerRest`).
+    // Only a clean exit counts: exit 2, any failure, and `onFailure: "block"` keep blocking, so text a hook echoes
+    // in front of its own verdict cannot lift a block it would otherwise make.
+    const marker = handler.type === 'command' && source.dialect === 'claude-code' && outcome.failure === undefined && outcome.exitCode === 0 && handler.onFailure !== 'block'
+      ? asyncMarkerRest(outcome.stdout)
+      : undefined
+    if (marker !== undefined) {
+      const decoded = decodeAsyncRun(occurrence.event, source.dialect, { ...outcome, stdout: marker.response })
+      record(outcome, decoded)
+      if (agent !== undefined) this.deliverAsync(agent, source, handler as CommandHandler, occurrence.event, decoded, outcome)
+      // A run that went through is a result with nothing to apply, so `once` hooks count it as done.
+      return { source, handler, decoded: { failed: false }, label, ...(tool !== undefined ? { toolName: tool.name } : {}) }
+    }
     const decoded = decodeRun(occurrence.event, source.dialect, outcome)
     record(outcome, decoded)
     if (decoded.cancelled === true) return undefined

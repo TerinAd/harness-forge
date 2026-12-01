@@ -102,6 +102,64 @@ export function decodeAsyncRun(event: string, dialect: HookDialect, run: RawRun)
   }
 }
 
+/**
+ * What a command hook's stdout says about running in the background: the `{"async": true}` line some plugins print first.
+ *
+ * Decided from these sources, none of which is a public specification of the line:
+ * - Anthropic's security-guidance plugin prints `{"async": true, "asyncTimeout": 180000}` as the first line of its
+ *   SessionStart hook, to "tell the harness this is async", and says in the same file that "CC's async-hook registry
+ *   scans stdout line-by-line after process exit and takes the FIRST non-{"async":...} JSON line as the hook response"
+ *   (https://github.com/anthropics/claude-plugins-official/blob/main/plugins/security-guidance/hooks/ensure_agent_sdk.py).
+ *   It leaves the line out for a host that "reads stdout as one JSON document", so the line is Claude Code's, not a
+ *   general hook format.
+ * - Claude Code documents the effect of an async hook: it cannot block, `decision`, `permissionDecision` and `continue`
+ *   have no effect, only `additionalContext` and `systemMessage` of its JSON response reach Claude on the next turn,
+ *   and the response sits "on one line of its own" among other stdout text
+ *   (https://code.claude.com/docs/en/hooks.md, "Run hooks in the background" and "How async hooks execute"). The
+ *   `async` configuration field is the documented form; the stdout line is not mentioned there.
+ *
+ * So only a first non-empty line that is exactly the marker counts: an object with `async: true` and, optionally, a numeric
+ * `asyncTimeout`, nothing else. A marker anywhere else, or one with other fields, is ordinary output (and stays a
+ * parse failure when it makes stdout hold several JSON values). Where the marker stands, the run is read as a
+ * background run: its response is the first other JSON object line, and plain text is ignored.
+ *
+ * As in Claude Code, a hook that prints the marker has chosen to be async: its response cannot block. Harness Forge is
+ * stricter in one place: the marker only counts when the hook exits 0 and is not `onFailure: "block"`, so a hook
+ * that echoes text it does not control in front of its own verdict still blocks by exit 2 or by failing
+ * (the caller checks this; see the broker engine).
+ *
+ * Harness Forge reads the output after the process exits, so the hook is not detached while it runs: what it takes
+ * from Claude Code's behaviour is that the run cannot block and its response is delivered like an async hook's.
+ *
+ * The response is the FIRST other JSON object line, as that comment says. A hook configured with `async: true` goes through
+ * {@link decodeAsyncRun}, which takes the last object when every line is JSON; that older rule is left as it was, since
+ * only the marker form has a source that names the order.
+ *
+ * @returns `response`, the first JSON object line after the marker that is not itself a marker (empty when there is
+ *   none), or undefined when the first non-empty line is not a marker. `asyncTimeout` is checked for its type and not
+ *   used: the hook keeps the timeout its handler has.
+ */
+export function asyncMarkerRest(stdout: string): { readonly response: string } | undefined {
+  const lines = stdout.split(/\r?\n/u)
+  const first = lines.findIndex(line => line.trim().length > 0)
+  if (first < 0 || !isAsyncMarker(lines[first]!.trim())) return undefined
+  const response = lines.slice(first + 1).map(line => line.trim()).find((line) => {
+    if (!line.startsWith('{') || !line.endsWith('}')) return false
+    const parsed = tryParse(line)
+    return parsed.ok && isRecord(parsed.value) && !isAsyncMarker(line)
+  })
+  return { response: response ?? '' }
+}
+
+function isAsyncMarker(line: string): boolean {
+  if (!line.startsWith('{') || !line.endsWith('}')) return false
+  const parsed = tryParse(line)
+  if (!parsed.ok || !isRecord(parsed.value) || parsed.value['async'] !== true) return false
+  const timeout = parsed.value['asyncTimeout']
+  return Object.keys(parsed.value).every(key => key === 'async' || key === 'asyncTimeout')
+    && (timeout === undefined || (typeof timeout === 'number' && Number.isFinite(timeout)))
+}
+
 /** Whether plain stdout of a successful run becomes context on this event. */
 export function plainIsContext(event: string, dialect: HookDialect): boolean {
   if (dialect === 'codex') return event === 'SessionStart' || event === 'UserPromptSubmit' || event === 'SubagentStart'

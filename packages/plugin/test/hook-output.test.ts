@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contextsOf, decodeAsyncRun, decodeRun } from '../src/hooks/output.js'
+import { asyncMarkerRest, contextsOf, decodeAsyncRun, decodeRun } from '../src/hooks/output.js'
 
 const json = (value: unknown): string => JSON.stringify(value)
 const deny = json({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } })
@@ -63,5 +63,45 @@ describe('contexts and async output', () => {
       stderr: '',
     })
     expect(decoded.json).toEqual({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'passed' } })
+  })
+})
+
+describe('asyncMarkerRest: a first line that is exactly {"async": true}', () => {
+  const context = json({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'x' } })
+
+  it('takes the first other JSON object line as the response', () => {
+    const marker = json({ async: true, asyncTimeout: 1000 })
+    const rest = asyncMarkerRest(`${marker}\n${context}\n`)
+    expect(rest).toEqual({ response: context })
+    const decoded = decodeAsyncRun('SessionStart', 'claude-code', { exitCode: 0, stdout: rest?.response ?? '', stderr: '' })
+    expect(decoded).toEqual({ json: { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'x' } }, failed: false })
+    // The first one wins, and a second marker is not a response.
+    expect(asyncMarkerRest(`${marker}\n${json({ async: true })}\n${context}\n${json({ systemMessage: 'later' })}`)).toEqual({ response: context })
+    // The same two lines are a parse failure for a run that is not async.
+    expect(decodeRun('SessionStart', 'claude-code', { exitCode: 0, stdout: `${marker}\n${context}`, stderr: '' })).toMatchObject({ failed: true, error: expect.stringMatching(/several JSON values/u) })
+  })
+
+  it('has no response when the marker is alone', () => {
+    expect(asyncMarkerRest(json({ async: true }))).toEqual({ response: '' })
+    expect(asyncMarkerRest(`\n  ${json({ async: true, asyncTimeout: 5 })}  \r\n\n`)).toEqual({ response: '' })
+  })
+
+  it('ignores plain text after the marker, and a plain line between the marker and the response', () => {
+    expect(asyncMarkerRest(`${json({ async: true })}\nbuilding\n`)).toEqual({ response: '' })
+    expect(asyncMarkerRest(`${json({ async: true })}\nbuilding\n${context}\n`)).toEqual({ response: context })
+  })
+
+  it('is not a marker when it is not the first line', () => {
+    const marker = json({ async: true })
+    expect(asyncMarkerRest(`${context}\n${marker}`)).toBeUndefined()
+    expect(asyncMarkerRest(`starting\n${marker}\n${context}`)).toBeUndefined()
+    expect(decodeRun('SessionStart', 'claude-code', { exitCode: 0, stdout: `${context}\n${marker}`, stderr: '' })).toMatchObject({ failed: true, error: expect.stringMatching(/several JSON values/u) })
+  })
+
+  it('is not a marker unless it is exactly async: true with an optional numeric asyncTimeout', () => {
+    for (const line of [json({ async: false }), json({ async: 'true' }), json({ async: true, asyncTimeout: '1' }), json({ async: true, other: 1 }), '{"async": true', 'async', '[true]']) {
+      expect(asyncMarkerRest(`${line}\n${context}`)).toBeUndefined()
+    }
+    expect(asyncMarkerRest('')).toBeUndefined()
   })
 })
