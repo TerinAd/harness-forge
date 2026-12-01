@@ -2,6 +2,12 @@
 
 All notable changes to Harness Forge are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- **The `{"async": true}` line.** A Claude Code hook whose first line of output is `{"async": true}`, as Anthropic's security-guidance prints in Claude Code, runs as an async hook instead of failing with "stdout holds several JSON values": its response, the first JSON object line after it, reaches the model on its next request, and it cannot block. Exit code 2, a failure and `onFailure: "block"` still block. Contributed by [Beehtrix](https://github.com/Beehtrix) in [#19](https://github.com/kirkchinese/harness-forge/pull/19).
+
 ## 0.6.0 - 2026-12-01
 
 Plugins are read and run the way their own harness documents it: one written contract per harness for which files count and how they combine, one table for the variables and environment every part gets, and a check that runs every plugin of the default marketplaces against both. It found and fixed whole classes of problems that real installs had hit.
