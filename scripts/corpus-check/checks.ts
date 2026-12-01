@@ -23,6 +23,8 @@ export interface Finding {
   /** A short label of the kind of finding inside the check, for grouping. */
   readonly kind: string
   readonly detail: string
+  /** The tool names a finding is about, for a check that ranks them across plugins (`host-tool-mention`). */
+  readonly tools?: readonly string[]
 }
 
 /** The parts of a scanned component the checks read (a structural subset of core's `ForeignComponent`). */
@@ -569,8 +571,14 @@ export function droppedLinks(links: ReadonlyArray<{ readonly path: string; reado
 // host-tool-mention
 // ---------------------------------------------------------------------------------------------------------------
 
-/** A backticked name the text asks the model to call: right after a calling verb, or right before "tool". */
-const CALLED = /(?:\b(?:call|calls|calling|invoke|invokes|invoking|use|uses|using|run|runs)\s+(?:the\s+)?|调用\s*|使用\s*)`([^`\s]+)`|`([^`\s]+)`\s*(?:\(\))?\s*(?:\bMCP\s+)?(?:\btools?\b|工具)/giu
+/**
+ * A backticked name the text asks the model to call. Group 1: right after a calling verb (`call`, `invoke`, 调用).
+ * Group 2: right after a weaker verb (`use`, `run`, 使用), which also introduces options and parameters, so it
+ * counts only for names that cannot be one (see {@link hostToolMentions}). Group 3: right before "tool".
+ */
+const CALLED = /(?:\b(?:call|calls|calling|invoke|invokes|invoking)\s+(?:the\s+)?|调用\s*)`([^`\s]+)`|(?:\b(?:use|uses|using|run|runs)\s+(?:the\s+)?|使用\s*)`([^`\s]+)`|`([^`\s]+)`\s*(?:\(\))?\s*(?:\bMCP\s+)?(?:\btools?\b|工具)/giu
+/** What follows a backticked name when the text goes on to call it a tool. */
+const TOOL_NOUN = /^\s*(?:\(\))?\s*(?:\bMCP\s+)?(?:\btools?\b|工具)/iu
 /** A backticked name shaped like a tool: snake_case, `mcp__server__tool`, or a CamelCase name a harness uses. */
 const TOOL_SHAPE = /^(?:mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[A-Z][a-z]+(?:[A-Z][a-z]+)+)$/u
 
@@ -595,24 +603,36 @@ function prose(body: string): string {
   return body.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gmu, '')
 }
 
+/** How many tool names the one "unverified" finding of a plugin with MCP servers spells out in its detail. */
+const UNVERIFIED_NAMES_SHOWN = 5
+
 /**
  * Backticked tool-shaped names a skill body tells the model to call, which are neither DSH tools nor the plugin's own
- * (informational: the shape is a heuristic; the counts are for judging precision). Kinds: `other-harness-tool` (a
- * Claude Code or Codex tool), `unknown-tool` (the plugin declares no MCP server), `unknown-with-mcp` (it does, so
- * the name may be one of its servers' tools).
+ * (informational: the shape is a heuristic; the counts are for judging precision). Kinds:
+ * - `other-harness-tool`: a Claude Code or Codex tool from the curated list (`otherHarnessTools` in `sources.json`),
+ *   one finding per name, whichever way the text words the call.
+ * - `unknown-tool`: any other name, when the plugin declares no MCP server, one finding per name. A bare snake_case
+ *   name counts only after a calling verb (`call`, `invoke`) or before "tool"; after `use` or `run` it is as likely an
+ *   option or a parameter.
+ * - `unknown-with-mcp`: the same names when the plugin does declare servers, so each may be one of their tools, as
+ *   `ownServerTools` in `hook-dependency.ts` also assumes while a server's tools are not known. One finding per
+ *   plugin, naming how many names are unverified; the names are in `tools`.
  */
 export function hostToolMentions(skills: ReadonlyArray<{ readonly path?: string; readonly body: string }>, vocabulary: ToolVocabulary): Draft[] {
   const found = new Map<string, { kind: string; files: Set<string>; count: number }>()
   for (const skill of skills) {
     for (const line of prose(skill.body).split('\n')) {
       for (const match of line.matchAll(CALLED)) {
-        const name = (match[1] ?? match[2] ?? '').replace(/\(\)$/u, '')
+        const name = (match[1] ?? match[2] ?? match[3] ?? '').replace(/\(\)$/u, '')
         if (!TOOL_SHAPE.test(name) || vocabulary.dsh.has(name) || vocabulary.mapped?.(name) === true || vocabulary.own.has(name) || vocabulary.serverTools?.has(name) === true) continue
         const server = /^mcp__([A-Za-z0-9_-]+?)__/u.exec(name)?.[1]
         if (server !== undefined && [...vocabulary.servers].some(own => server === own || server.endsWith(`_${own}`))) continue
         const camel = /^[A-Z]/u.test(name)
         if (camel && !vocabulary.otherHarness.has(name)) continue
-        const kind = vocabulary.otherHarness.has(name) ? 'other-harness-tool' : vocabulary.servers.size > 0 ? 'unknown-with-mcp' : 'unknown-tool'
+        const listed = vocabulary.otherHarness.has(name)
+        const weak = match[2] !== undefined && !TOOL_NOUN.test(line.slice((match.index ?? 0) + match[0].length))
+        if (weak && !listed && server === undefined) continue
+        const kind = listed ? 'other-harness-tool' : vocabulary.servers.size > 0 ? 'unknown-with-mcp' : 'unknown-tool'
         const entry = found.get(name) ?? { kind, files: new Set<string>(), count: 0 }
         entry.count++
         if (skill.path !== undefined) entry.files.add(skill.path)
@@ -620,13 +640,34 @@ export function hostToolMentions(skills: ReadonlyArray<{ readonly path?: string;
       }
     }
   }
-  return [...found].map(([name, entry]) => ({
-    check: 'host-tool-mention' as const,
-    severity: 'info' as const,
-    kind: entry.kind,
-    file: [...entry.files].join(', '),
-    detail: `\`${name}\` (${entry.count}×) is named as a tool to call, and is neither a DSH tool nor the plugin's own`,
-  }))
+  const drafts: Draft[] = []
+  const unverified: Array<{ name: string; files: Set<string>; count: number }> = []
+  for (const [name, entry] of found) {
+    if (entry.kind === 'unknown-with-mcp') {
+      unverified.push({ name, ...entry })
+      continue
+    }
+    drafts.push({
+      check: 'host-tool-mention' as const,
+      severity: 'info' as const,
+      kind: entry.kind,
+      file: [...entry.files].join(', '),
+      detail: `\`${name}\` (${entry.count}×) is named as a tool to call, and is neither a DSH tool nor the plugin's own`,
+      tools: [name],
+    })
+  }
+  if (unverified.length > 0) {
+    const shown = unverified.slice(0, UNVERIFIED_NAMES_SHOWN).map(item => `\`${item.name}\``).join(', ')
+    drafts.push({
+      check: 'host-tool-mention' as const,
+      severity: 'info' as const,
+      kind: 'unknown-with-mcp',
+      file: [...new Set(unverified.flatMap(item => [...item.files]))].join(', '),
+      detail: `${unverified.length} unverified tool name${unverified.length === 1 ? '' : 's'} (${unverified.reduce((sum, item) => sum + item.count, 0)}×), which the plugin's own MCP server${vocabulary.servers.size === 1 ? '' : 's'} may provide: ${shown}${unverified.length > UNVERIFIED_NAMES_SHOWN ? ', …' : ''}`,
+      tools: unverified.map(item => item.name),
+    })
+  }
+  return drafts
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -641,7 +682,31 @@ export interface CheckSummary {
   readonly info: number
   /** Failing findings per kind (informational ones when none fails), most plugins first. */
   readonly kinds: ReadonlyArray<{ readonly kind: string; readonly plugins: number; readonly findings: number }>
+  /** For a check whose findings name tools: the {@link TOOLS_PER_KIND} most widespread per kind, by plugins naming them. */
+  readonly tools?: ReadonlyArray<{ readonly kind: string; readonly tool: string; readonly plugins: number }>
   readonly examples: readonly Finding[]
+}
+
+/** Tool names a summary lists per kind; the JSON report's findings keep every one. */
+export const TOOLS_PER_KIND = 10
+/** Findings of a kind that stay listed per plugin in the summary, all of them, however many other findings there are. */
+export const VISIBLE_KINDS: Readonly<Partial<Record<CheckId, readonly string[]>>> = { 'host-tool-mention': ['other-harness-tool'] }
+
+/** The tools findings name, ranked by distinct plugins within each kind (undefined when no finding names one). */
+function toolRanking(findings: readonly Finding[]): CheckSummary['tools'] {
+  const byKind = new Map<string, Map<string, Set<string>>>()
+  for (const finding of findings) {
+    for (const tool of finding.tools ?? []) {
+      const tools = byKind.get(finding.kind) ?? new Map<string, Set<string>>()
+      tools.set(tool, (tools.get(tool) ?? new Set<string>()).add(finding.plugin))
+      byKind.set(finding.kind, tools)
+    }
+  }
+  if (byKind.size === 0) return undefined
+  return [...byKind].sort(([a], [b]) => a.localeCompare(b)).flatMap(([kind, tools]) => [...tools]
+    .map(([tool, plugins]) => ({ kind, tool, plugins: plugins.size }))
+    .sort((a, b) => b.plugins - a.plugins || a.tool.localeCompare(b.tool))
+    .slice(0, TOOLS_PER_KIND))
 }
 
 /** Per check: counts, kinds ranked by how many plugins they affect, and the first {@link EXAMPLES_PER_CHECK} examples. */
@@ -657,13 +722,19 @@ export function summarize(findings: readonly Finding[], examples = EXAMPLES_PER_
       entry.findings++
       kinds.set(finding.kind, entry)
     }
+    const ranked = failing.length > 0 ? failing : own
+    const tools = toolRanking(ranked)
+    const visible = VISIBLE_KINDS[id]
+    // With a ranking, the summary lists tools, not findings; only the kinds that are real findings keep their examples.
+    const shown = tools !== undefined && visible !== undefined ? ranked.filter(finding => visible.includes(finding.kind)) : ranked.slice(0, examples)
     return {
       id,
       pluginsFailing: new Set(failing.map(finding => finding.plugin)).size,
       failing: failing.length,
       info: own.length - failing.length,
       kinds: [...kinds].map(([kind, entry]) => ({ kind, plugins: entry.plugins.size, findings: entry.findings })).sort((a, b) => b.plugins - a.plugins || b.findings - a.findings || a.kind.localeCompare(b.kind)),
-      examples: (failing.length > 0 ? failing : own).slice(0, examples),
+      ...(tools !== undefined ? { tools } : {}),
+      examples: shown,
     }
   })
 }
@@ -700,6 +771,12 @@ export function renderMarkdown(report: { readonly meta: Readonly<Record<string, 
     if (check.failing === 0 && check.info === 0) continue
     lines.push('', `### \`${check.id}\``, '')
     if (check.kinds.length > 0) lines.push(`Kinds: ${check.kinds.map(kind => `${kind.kind} (${kind.plugins} plugins)`).join(', ')}`, '')
+    if (check.tools !== undefined) {
+      lines.push('Tools named, by kind and by how many plugins name them (the first ' + TOOLS_PER_KIND + ' of each kind; every plugin is in `corpus-report.json`):', '', '| Kind | Tool | Plugins |', '| --- | --- | --- |')
+      for (const entry of check.tools) lines.push(`| ${entry.kind} | \`${entry.tool}\` | ${entry.plugins} |`)
+      lines.push('', check.examples.length > 0 ? 'Findings of kinds that stay listed per plugin:' : 'No finding of a kind that stays listed per plugin.', '')
+      if (check.examples.length === 0) continue
+    }
     lines.push('| Plugin | Dialect | File | Detail |', '| --- | --- | --- | --- |')
     for (const example of check.examples) lines.push(`| ${cell(example.plugin)} | ${example.dialect} | ${cell(example.file ?? '')} | ${cell(example.detail)} |`)
   }

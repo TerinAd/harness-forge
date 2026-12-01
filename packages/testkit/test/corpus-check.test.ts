@@ -259,7 +259,7 @@ describe('host-tool-mention', () => {
     const drafts = hostToolMentions([{ path: 'skills/deck/SKILL.md', body: [
       'Call `create_spaces_artifact` to publish, then use `TodoWrite`.',
       'Use `web_fetch` and `Bash`, or the `make_deck` skill.',
-      'Run `fetch_report_data` twice; call `fetch_report_data()` again.',
+      'Call `fetch_report_data` twice; call `fetch_report_data()` again.',
       'The `file_path` argument is a path.',
       '```',
       'call `inside_code_block`',
@@ -286,6 +286,58 @@ describe('host-tool-mention', () => {
   it('leaves the tools of the plugin\'s own servers alone and hedges when it has servers', () => {
     const drafts = hostToolMentions([{ body: 'Call `mcp__plugin_x_drawio__create`, then call `export_png`.' }], { ...vocabulary, servers: new Set(['drawio']) })
     expect(drafts.map(draft => draft.kind)).toEqual(['unknown-with-mcp'])
+  })
+})
+
+describe('host-tool-mention precision and summary', () => {
+  const vocabulary = { dsh: new Set(['web_fetch']), otherHarness: new Set(['TodoWrite', 'create_spaces_artifact']), servers: new Set<string>(), own: new Set<string>() }
+  const names = (drafts: ReadonlyArray<{ readonly tools?: readonly string[] }>): string[] => drafts.flatMap(draft => [...(draft.tools ?? [])]).sort()
+
+  it('skips a snake_case name after "use" or "run", which is as likely an option or a parameter', () => {
+    const drafts = hostToolMentions([{ body: 'Use `max_results` to cap the list. Run `output_path` last.' }], vocabulary)
+    expect(drafts).toEqual([])
+  })
+
+  it('still reports a snake_case name after "call", "invoke" or before "tool", and a listed name after any verb', () => {
+    const drafts = hostToolMentions([{ body: [
+      'Call `fetch_report_data` first, invoke `list_rows`, and the `send_digest` tool mails it.',
+      'Use `create_spaces_artifact` or run `TodoWrite` to track it.',
+    ].join('\n') }], vocabulary)
+    expect(names(drafts)).toEqual(['TodoWrite', 'create_spaces_artifact', 'fetch_report_data', 'list_rows', 'send_digest'])
+    expect(drafts.filter(draft => draft.kind === 'other-harness-tool').map(draft => draft.tools?.[0]).sort()).toEqual(['TodoWrite', 'create_spaces_artifact'])
+  })
+
+  it('makes one "unverified" finding of a plugin with MCP servers, with every name in tools, and keeps listed names apart', () => {
+    const drafts = hostToolMentions([{ path: 'skills/a/SKILL.md', body: 'Call `list_pages`, call `take_snapshot`, call `new_page` and call `create_spaces_artifact`.' }], { ...vocabulary, servers: new Set(['browser']) })
+    expect(drafts.map(draft => draft.kind).sort()).toEqual(['other-harness-tool', 'unknown-with-mcp'])
+    const unverified = drafts.find(draft => draft.kind === 'unknown-with-mcp')
+    expect(unverified?.tools).toEqual(['list_pages', 'take_snapshot', 'new_page'])
+    expect(unverified?.detail).toContain('3 unverified tool names')
+  })
+
+  it('summarises by kind and tool name, and keeps other-harness findings listed per plugin', () => {
+    const finding = (plugin: string, kind: string, tool: string): Finding => ({ check: 'host-tool-mention', severity: 'info', plugin, dialect: 'codex', kind, detail: `\`${tool}\``, tools: [tool] })
+    const findings: Finding[] = [
+      finding('m!a', 'other-harness-tool', 'create_spaces_artifact'),
+      finding('m!b', 'other-harness-tool', 'create_spaces_artifact'),
+      finding('m!c', 'unknown-tool', 'shared_helper'),
+      finding('m!d', 'unknown-tool', 'shared_helper'),
+      finding('m!e', 'unknown-tool', 'shared_helper'),
+      finding('m!e', 'unknown-tool', 'rare_helper'),
+    ]
+    const check = summarize(findings).find(item => item.id === 'host-tool-mention')
+    expect(check?.tools).toEqual([
+      { kind: 'other-harness-tool', tool: 'create_spaces_artifact', plugins: 2 },
+      { kind: 'unknown-tool', tool: 'shared_helper', plugins: 3 },
+      { kind: 'unknown-tool', tool: 'rare_helper', plugins: 1 },
+    ])
+    expect(check?.examples.map(example => example.plugin)).toEqual(['m!a', 'm!b'])
+    const many = Array.from({ length: 60 }, (_, index) => finding(`m!p${index}`, 'other-harness-tool', 'create_spaces_artifact'))
+    expect(summarize(many).find(item => item.id === 'host-tool-mention')?.examples).toHaveLength(60)
+    const markdown = renderMarkdown({ meta: {}, sources: [], summary: summarize(findings), environment: [] })
+    expect(markdown).toContain('| other-harness-tool | `create_spaces_artifact` | 2 |')
+    expect(markdown).toContain('| unknown-tool | `shared_helper` | 3 |')
+    expect(markdown).not.toContain('m!c')
   })
 })
 

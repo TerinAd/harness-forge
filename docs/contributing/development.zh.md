@@ -67,7 +67,7 @@ node scripts/corpus-check.mjs --external none --source chrome-devtools   # 快�
 | `zero-components` | 插件读出来什么都没有（失败），或内容摘要一个文件都没算（信息） | 只有根目录 `SKILL.md` 的仓库被读成空（Humanizer-zh） |
 | `root-skill` | 根目录有 `SKILL.md` 却没有技能部件读它 | 同上 |
 | `dropped-link` | Forge 复制拉取的插件时丢掉了指向插件内部的链接（Claude Code 只拒绝指向插件外的链接） | `skills/<name>/SKILL.md` 链接到根目录 `SKILL.md`，插件被读成空（browser-harness） |
-| `host-tool-mention` | （信息）技能让模型调用既不是 DSH 也不是插件自己的工具 | Codex 技能调用 `create_spaces_artifact` |
+| `host-tool-mention` | （信息）技能让模型调用既不是 DSH 也不是插件自己的工具。反引号包起来的 snake_case 名称在“call/invoke/调用”之后或“tool/工具”之前才算，跟在“use/run/使用”之后的多半是参数，不算；`otherHarnessTools` 里的名称和 `mcp__…` 名称无论用哪个动词都算。声明了 MCP 服务器的插件只产生一条 `unknown-with-mcp` 发现（“未验证”的工具名），列出其自带服务器可能提供的名称（与运行时的假设一致）。Markdown 报告按提到该工具的插件数排序，并逐插件列出全部 `other-harness-tool` 发现；所有发现都在 `corpus-report.json` 中 | Codex 技能调用 `create_spaces_artifact` |
 | `scan-error` | 暂存、扫描或制定计划时的任何异常 | — |
 
 真实使用中发现的新一类问题，就在这里加一个不变量、在这张表加一行。`--sandbox` 只启动 `sources.json` 白名单里插件的 MCP 服务器：临时 HOME、DSH_HOME 和数据目录，有超时，结束后杀掉整个进程组。`--packages <dir>` 检查另一个构建；`--compare <dir>` 再用那个构建读一遍所有插件，列出部件有变化的插件并按原因分组，用来审查扫描器改动；`--pins <pins.json>` 重扫某次运行记录下的提交。所有东西缓存在临时目录（`--cache`）；报告是 `<cache>/report`（`--out`）下的 `corpus-report.json` 和 `corpus-report.md`。只有加 `--strict` 才以非零退出，信息类发现从不导致失败。CI（[`corpus.yml`](../../.github/workflows/corpus.yml)）每周和手动运行静态检查，从不在 pull request 上运行，并上传报告。
