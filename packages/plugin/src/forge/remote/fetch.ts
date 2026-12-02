@@ -43,7 +43,7 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { request as httpRequest, type IncomingMessage, type RequestOptions } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { BlockList, isIP, type Socket } from 'node:net'
@@ -68,6 +68,7 @@ import {
 } from '@kirkchinese/harness-forge-core'
 import { messageOf } from '../../shared/util.js'
 import { npmLaunch } from '../npm.js'
+import { isTransient } from '../state.js'
 import { extractTarGz, extractZip, PLUGIN_LIMITS, refuseLinkedManifests, REPOSITORY_LIMITS, treeSize, zipRoot, type LinkTable, type TreeLimits } from './archive.js'
 
 /**
@@ -474,6 +475,66 @@ function cacheKey(...parts: readonly string[]): string {
 function temporary(parent: string): string {
   mkdirSync(parent, { recursive: true })
   return join(parent, `.tmp-${randomBytes(6).toString('hex')}`)
+}
+
+/** Retry a directory operation the way the ledger does, so a briefly held handle does not fail a whole download. */
+async function retryDirectory<T>(operation: () => T, forMs = 15_000): Promise<T> {
+  const deadline = Date.now() + forMs
+  for (;;) {
+    try {
+      return operation()
+    } catch (error: unknown) {
+      if (!isTransient(error) || Date.now() > deadline) throw error
+      await new Promise(done => setTimeout(done, 100))
+    }
+  }
+}
+
+/**
+ * Clear the read-only attribute git leaves on the pack files it writes (`.pack`, `.idx`, `.rev`). Node's
+ * recursive `rmSync` treats them as `EPERM` in the Electron runtime DSH runs in, and refuses the whole
+ * directory with it; a plain Node clears the attribute itself. Clearing it first makes the removal succeed
+ * on every runtime.
+ */
+function makeWritable(dir: string): void {
+  let stat
+  try {
+    stat = statSync(dir)
+  } catch {
+    return
+  }
+  if (stat.isDirectory()) {
+    let entries: string[]
+    try {
+      entries = readdirSync(dir)
+    } catch {
+      entries = []
+    }
+    for (const entry of entries) makeWritable(join(dir, entry))
+  }
+  try {
+    chmodSync(dir, stat.isDirectory() ? 0o777 : 0o666)
+  } catch {
+    // Already writable, or gone: the removal below reports anything that matters.
+  }
+}
+
+/** Delete a directory, waiting out a transient lock on it and the read-only files git leaves in it. */
+function removeRetrying(dir: string): Promise<void> {
+  return retryDirectory(() => {
+    makeWritable(dir)
+    rmSync(dir, { recursive: true, force: true })
+  })
+}
+
+/** Remove a temporary directory after a failure without hiding that failure or waiting on a held handle. */
+function discardTemporary(dir: string): void {
+  try {
+    makeWritable(dir)
+    rmSync(dir, { recursive: true, force: true })
+  } catch {
+    // Left for the service's collect() to take; the caller's error is what matters.
+  }
 }
 
 function writeJson(path: string, value: unknown): void {
@@ -1058,11 +1119,11 @@ export class RemoteFetcher {
       const resolved = git.use ? await this.gitCheckout(spec, wanted, tmp, context) : await this.tarballCheckout(spec, wanted, tmp, context)
       if (treeSize(tmp, this.limits.tree).over) throw tooLargeError(spec.url, this.limits.tree)
       const dir = join(keyDir, resolved)
-      if (existsSync(dir)) rmSync(tmp, { recursive: true, force: true })
-      else renameSync(tmp, dir)
+      if (existsSync(dir)) await removeRetrying(tmp)
+      else await retryDirectory(() => renameSync(tmp, dir))
       return { dir, sha: resolved, links: readLinkTable(dir) }
     } catch (error: unknown) {
-      rmSync(tmp, { recursive: true, force: true })
+      discardTemporary(tmp)
       throw error
     }
   }
@@ -1090,7 +1151,7 @@ export class RemoteFetcher {
       if (sha !== undefined && head !== sha) throw new HarnessError('fetch-failed', `${shown(spec.url)} answered commit ${head.slice(0, 12)} for ${sha.slice(0, 12)}`)
       await git(['checkout', '--quiet', '--detach', head])
       const tree = await git(['ls-tree', '-r', '-z', '--full-tree', head, ...(spec.subpath !== undefined ? ['--', spec.subpath] : [])], this.limits.lookupMs)
-      rmSync(join(dir, '.git'), { recursive: true, force: true })
+      await removeRetrying(join(dir, '.git'))
       recordGitLinks(dir, tree)
       return head
     } catch (error: unknown) {
