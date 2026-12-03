@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import type * as Fs from 'node:fs'
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -15,14 +15,15 @@ import { parseRemoteInput, type GitSpec } from '@kirkchinese/harness-forge-core'
  */
 const refuseReadOnly: { on: boolean } = { on: true }
 
-/** Whether any file at or under `path` carries the read-only attribute. */
+/** Whether any file at or under `path` carries the read-only attribute; a link is not followed, as `rmSync` does not. */
 function holdsReadOnly(path: string): boolean {
   let stat: Fs.Stats
   try {
-    stat = statSync(path)
+    stat = lstatSync(path)
   } catch {
     return false
   }
+  if (stat.isSymbolicLink()) return false
   if (stat.isDirectory()) {
     let entries: string[]
     try {
@@ -49,6 +50,9 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 
 const { RemoteFetcher } = await import('../src/forge/remote/fetch.js')
+const { HarnessForge } = await import('../src/forge/service.js')
+const { removePluginData } = await import('../src/shared/plugin-environment.js')
+const { makeWritable, removeTree } = await import('../src/shared/remove-tree.js')
 
 const temporary: string[] = []
 function tempRoot(): string {
@@ -56,7 +60,9 @@ function tempRoot(): string {
   temporary.push(root)
   return root
 }
-afterEach(() => {
+const forges: Array<{ dispose(): Promise<void> }> = []
+afterEach(async () => {
+  for (const forge of forges.splice(0)) await forge.dispose()
   refuseReadOnly.on = false
   for (const root of temporary.splice(0)) rmSync(root, { recursive: true, force: true })
   refuseReadOnly.on = true
@@ -98,5 +104,56 @@ describe('the git fetcher where removing a read-only file is EPERM', { timeout: 
     const root = tempRoot()
     await new RemoteFetcher(root).checkout(parseRemoteInput(source.url) as GitSpec)
     expect(holdsReadOnly(join(root, 'cache'))).toBe(false)
+  })
+})
+
+/** A file git would leave: read-only. */
+function readOnlyFile(path: string): void {
+  mkdirSync(join(path, '..'), { recursive: true })
+  writeFileSync(path, 'pack')
+  chmodSync(path, 0o444)
+}
+
+describe('removing folders where a read-only file is EPERM', { timeout: 60_000 }, () => {
+  it('sweeps what a failed fetch left in the cache before Get plugins opens a source', async () => {
+    const source = repo({ '.claude-plugin/plugin.json': '{"name":"demo"}', 'skills/one/SKILL.md': SKILL })
+    const root = tempRoot()
+    const forge = new HarnessForge({ get: () => undefined } as never, join(root, 'state.json'), join(root, 'data'), {})
+    forges.push(forge)
+    await forge.start()
+    // What 0.6.1 left after this error: the temporary checkout's .git, holding only git's read-only pack file.
+    const leftover = join(root, 'data', 'remote', 'cache', 'git', '0123456789abcdef01234567', '.tmp-b2cc4d147859')
+    readOnlyFile(join(leftover, '.git', 'objects', 'pack', 'pack-1.pack'))
+    expect((await forge.remote.open(source.url)).kind).toBe('plugin')
+    expect(existsSync(leftover)).toBe(false)
+  })
+
+  it("removes a plugin's data folder that holds read-only files, such as a git clone of its own", () => {
+    const data = join(tempRoot(), 'data')
+    readOnlyFile(join(data, 'clone', '.git', 'objects', 'pack', 'pack-1.pack'))
+    removePluginData(data)
+    expect(existsSync(data)).toBe(false)
+  })
+
+  it('never follows a link out of the folder it clears, and adds only the owner write bit', () => {
+    const root = tempRoot()
+    const outside = join(root, 'outside')
+    readOnlyFile(join(outside, 'secret.txt'))
+    if (process.platform !== 'win32') chmodSync(outside, 0o750)
+    const tree = join(root, 'tree')
+    readOnlyFile(join(tree, 'pack.pack'))
+    symlinkSync(outside, join(tree, 'link'), 'dir')
+    if (process.platform !== 'win32') {
+      chmodSync(join(tree, 'pack.pack'), 0o440)
+      makeWritable(tree)
+      // Group and others keep what they had.
+      expect(statSync(join(tree, 'pack.pack')).mode & 0o777).toBe(0o640)
+    }
+    removeTree(tree)
+    expect(existsSync(tree)).toBe(false)
+    // What the link leads to is not touched: still there, still read-only.
+    expect(existsSync(join(outside, 'secret.txt'))).toBe(true)
+    expect(statSync(join(outside, 'secret.txt')).mode & 0o200).toBe(0)
+    if (process.platform !== 'win32') expect(statSync(outside).mode & 0o777).toBe(0o750)
   })
 })

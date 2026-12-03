@@ -27,9 +27,10 @@
  *
  * @module @kirkchinese/harness-forge
  */
-import { lstatSync, mkdirSync, opendirSync, rmSync, type Dir } from 'node:fs'
+import { lstatSync, mkdirSync, opendirSync, type Dir } from 'node:fs'
 import { join } from 'node:path'
 import { codexHome } from '@kirkchinese/harness-forge-core'
+import { removeTree } from './remove-tree.js'
 
 /** The harnesses whose plugin environment differs. */
 export type EnvironmentDialect = 'claude-code' | 'codex' | 'agent-plugins' | 'opencode'
@@ -440,8 +441,9 @@ export function pluginDataSize(dir: string, budgetMs = DATA_SIZE_MAX_MS): { read
  * Delete a plugin's data directory, as Claude Code does when a plugin is
  * uninstalled from the last place it is installed unless `--keep-data` is
  * given (https://code.claude.com/docs/en/plugins/cli-reference.md#plugin-uninstall).
- * Harness Forge's copy is its own, so removing the plugin here is that last place.
+ * Harness Forge's copy is its own, so removing the plugin here is that last place. Read-only files in it, such as a
+ * git clone the plugin keeps there, go too (see `removeTree`).
  */
 export function removePluginData(dir: string): void {
-  rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  removeTree(dir, { maxRetries: 3 })
 }

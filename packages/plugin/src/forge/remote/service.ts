@@ -54,6 +54,7 @@ import {
   type MarketplaceSource,
   type RemoteSpec,
 } from '@kirkchinese/harness-forge-core'
+import { removeTree } from '../../shared/remove-tree.js'
 import { messageOf } from '../../shared/util.js'
 import { dependencyNotes, dependencyOf, partOf, type PartReason } from '../../workbench/overview.js'
 import type { HookDependency, OwnSettings } from '../hook-dependency.js'
@@ -338,6 +339,20 @@ function linkWarnings(skipped: readonly LeftOut[]): { warnings?: readonly string
 }
 
 /** The installed-plugins service. */
+/**
+ * Remove what a sweep does not keep, read-only files included (see `removeTree`): an earlier fetch that failed may
+ * have left a checkout's `.git` holding git's read-only pack files. The sweep runs before what the person asked for,
+ * so what cannot be removed now, such as a file another program holds open, is left for the next sweep instead of
+ * failing that.
+ */
+function removeLeftover(path: string): void {
+  try {
+    removeTree(path)
+  } catch {
+    // Left for the next sweep.
+  }
+}
+
 export class RemotePlugins {
   readonly fetcher: RemoteFetcher
   private state: RemoteState
@@ -1042,7 +1057,7 @@ export class RemotePlugins {
       if (!existsSync(parent)) return
       for (const name of readdirSync(parent)) {
         const path = resolve(parent, name)
-        if (!keep(path)) rmSync(path, { recursive: true, force: true })
+        if (!keep(path)) removeLeftover(path)
       }
     }
     sweep(join(this.root, 'staging'), path => held.has(path))
@@ -1058,7 +1073,7 @@ export class RemotePlugins {
         continue
       }
       const newest = checkouts.filter(item => !basename(item.path).startsWith('.tmp-')).sort((a, b) => b.at - a.at)[0]
-      for (const item of checkouts) if (item !== newest) rmSync(item.path, { recursive: true, force: true })
+      for (const item of checkouts) if (item !== newest) removeLeftover(item.path)
     }
   }
 }

@@ -43,7 +43,7 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest, type IncomingMessage, type RequestOptions } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { BlockList, isIP, type Socket } from 'node:net'
@@ -66,6 +66,7 @@ import {
   type GitSpec,
   type NpmSpec,
 } from '@kirkchinese/harness-forge-core'
+import { removeTree } from '../../shared/remove-tree.js'
 import { messageOf } from '../../shared/util.js'
 import { npmLaunch } from '../npm.js'
 import { isTransient } from '../state.js'
@@ -490,48 +491,15 @@ async function retryDirectory<T>(operation: () => T, forMs = 15_000): Promise<T>
   }
 }
 
-/**
- * Clear the read-only attribute git leaves on the pack files it writes (`.pack`, `.idx`, `.rev`). Node's
- * recursive `rmSync` treats them as `EPERM` in the Electron runtime DSH runs in, and refuses the whole
- * directory with it; a plain Node clears the attribute itself. Clearing it first makes the removal succeed
- * on every runtime.
- */
-function makeWritable(dir: string): void {
-  let stat
-  try {
-    stat = statSync(dir)
-  } catch {
-    return
-  }
-  if (stat.isDirectory()) {
-    let entries: string[]
-    try {
-      entries = readdirSync(dir)
-    } catch {
-      entries = []
-    }
-    for (const entry of entries) makeWritable(join(dir, entry))
-  }
-  try {
-    chmodSync(dir, stat.isDirectory() ? 0o777 : 0o666)
-  } catch {
-    // Already writable, or gone: the removal below reports anything that matters.
-  }
-}
-
-/** Delete a directory, waiting out a transient lock on it and the read-only files git leaves in it. */
+/** Delete a directory, waiting out a transient lock on it, with the read-only files git leaves in it (see `removeTree`). */
 function removeRetrying(dir: string): Promise<void> {
-  return retryDirectory(() => {
-    makeWritable(dir)
-    rmSync(dir, { recursive: true, force: true })
-  })
+  return retryDirectory(() => removeTree(dir))
 }
 
 /** Remove a temporary directory after a failure without hiding that failure or waiting on a held handle. */
 function discardTemporary(dir: string): void {
   try {
-    makeWritable(dir)
-    rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
   } catch {
     // Left for the service's collect() to take; the caller's error is what matters.
   }
